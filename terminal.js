@@ -84,6 +84,7 @@ const SUGGEST_ALL = [
   ['curl -v https://example.com', 'Verbose: TLS handshake, request and response'],
   ['curl -L http://google.com', 'Follow redirects'],
   ['curl -k https://example.com', 'Ignore TLS certificate errors'],
+  ['curl  "https://mcq.website.com.bd/get-mcq-questions/105"', 'Ignore TLS certificate errors'],
   ['curl -m 10 https://example.com', 'Give up after 10 seconds'],
   ['curl -s https://httpbin.org/headers', 'Show the headers your request sends'],
   ['curl -s https://httpbin.org/ip', 'Show your public IP as JSON'],
