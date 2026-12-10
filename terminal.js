@@ -143,6 +143,107 @@ const PAGE = `<!DOCTYPE html>
 .s span{color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s.on,.s:hover{background:#2b3b52}
 </style></head><body>
+<!-- Cyber Radiant Navigation Buttons -->
+<style>
+  .home-buttons {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    right: 14px;
+    z-index: 99999;
+
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .home-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 10px 16px;
+
+    font: 800 14px/1 system-ui, sans-serif;
+    text-decoration: none;
+    white-space: nowrap;
+    color: #000000;
+
+    background: linear-gradient(
+      120deg,
+      #00f5ff,
+      #00ff9d,
+      #aaff00,
+      #00d9ff
+    );
+
+    background-size: 300% 300%;
+    border: 1px solid #00f5ff;
+    border-radius: 999px;
+
+    box-shadow:
+      0 0 6px #00f5ff,
+      0 0 14px rgba(0, 255, 200, .65),
+      0 0 28px rgba(0, 200, 255, .4);
+
+    animation: cyberGlow 4s ease infinite;
+    transition: transform .25s ease, box-shadow .25s ease;
+  }
+
+  .home-btn:hover {
+    transform: translateY(-2px) scale(1.04);
+
+    box-shadow:
+      0 0 10px #00f5ff,
+      0 0 22px #00ff9d,
+      0 0 40px rgba(0, 200, 255, .8);
+  }
+
+  .home-btn:focus-visible {
+    outline: 3px solid #00f5ff;
+    outline-offset: 4px;
+  }
+
+  @keyframes cyberGlow {
+    0%   { background-position: 0% 50%; }
+    50%  { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+  }
+
+  body {
+    padding-top: 68px !important;
+  }
+
+  @media (max-width: 480px) {
+    .home-buttons {
+      right: 8px;
+      gap: 6px;
+    }
+
+    .home-btn {
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .home-btn {
+      animation: none;
+      transition: none;
+    }
+  }
+</style>
+
+<div class="home-buttons">
+  <a class="home-btn" href="https://csr.freedev.app/">
+    ← CSR - Home Page
+  </a>
+
+  <a class="home-btn" href="https://csr.freedev.app/tools">
+    ← Back to Tools
+  </a>
+</div>
+
 <div class="bar"><span>Web Terminal: commands run on the server. Ctrl+C cancels, Ctrl+L clears.</span><a id="lo" role="button" tabindex="0">Log out</a></div>
 <div id="term" onclick="if(!getSelection().toString())inp.focus()">
 <div id="out"></div>
