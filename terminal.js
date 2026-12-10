@@ -10,6 +10,10 @@ const PORT = +process.env.PORT || 10000, HOST = '0.0.0.0';
 const PASSWORD = process.env.TERMINAL_PASSWORD || '';
 const TIMEOUT = process.env.CMD_TIMEOUT_SEC === undefined ? 300 : +process.env.CMD_TIMEOUT_SEC;
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+// To embed the terminal in another site with an iframe, set FRAME_ANCESTORS to that site's origin(s),
+// e.g. "https://csr.freedev.app". Empty (default) = framing is blocked.
+const FRAME_ANCESTORS = (process.env.FRAME_ANCESTORS || '').split(/[\s,]+/).filter(o => /^https?:\/\/[a-z0-9.*:-]+$/i.test(o));
+const SAMESITE = FRAME_ANCESTORS.length ? 'None' : 'Strict';   // None is needed for a cross-site iframe login
 const SESSION_MS = 12 * 3600 * 1000;
 const START_CWD = process.cwd();
 const SHELL = fs.existsSync('/bin/bash') ? '/bin/bash' : true;
@@ -44,9 +48,9 @@ function send(res, code, type, body, extra) {
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY',
+    ...(FRAME_ANCESTORS.length ? {} : { 'x-frame-options': 'DENY' }),
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors " + (FRAME_ANCESTORS.length ? FRAME_ANCESTORS.join(' ') : "'none'") + "; base-uri 'none'"
   }, extra || {}));
   res.end(body);
 }
@@ -258,7 +262,7 @@ const server = http.createServer((req, res) => {
         sessions.set(id, { csrf: crypto.randomBytes(16).toString('hex'), cwd: START_CWD, exp: now + SESSION_MS });
         return send(res, 302, 'text/plain', '', {
           location: '/',
-          'set-cookie': 'wt_session=' + id + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + SESSION_MS / 1000 + (isHttps(req) ? '; Secure' : '')
+          'set-cookie': 'wt_session=' + id + '; HttpOnly; SameSite=' + SAMESITE + '; Path=/; Max-Age=' + SESSION_MS / 1000 + (isHttps(req) || SAMESITE === 'None' ? '; Secure' : '')
         });
       }
       if (++f.n >= 5) { f.until = now + 15 * 60000; f.n = 0; }
@@ -272,7 +276,7 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && url === '/logout') {
     const s = getSession(req);
     if (s && req.headers['x-token'] === s.csrf) sessions.delete(s.id);
-    return send(res, 200, 'text/plain', 'bye', { 'set-cookie': 'wt_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    return send(res, 200, 'text/plain', 'bye', { 'set-cookie': 'wt_session=; HttpOnly; SameSite=' + SAMESITE + '; Path=/; Max-Age=0' + (SAMESITE === 'None' ? '; Secure' : '') });
   }
 
   if (req.method === 'POST' && url === '/run') {
