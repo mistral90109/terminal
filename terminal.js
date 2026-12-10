@@ -4,7 +4,7 @@
 //                    ALLOWED_HOSTS (comma list, e.g. "term.example.com,web-terminal.onrender.com")
 // WARNING: anyone with the password gets a shell on this server. Keep the password secret.
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
-const crypto = require('crypto'), { spawn } = require('child_process');
+const crypto = require('crypto'), { spawn, spawnSync } = require('child_process');
 
 const PORT = +process.env.PORT || 10000, HOST = '0.0.0.0';
 const PASSWORD = process.env.TERMINAL_PASSWORD || '';
@@ -61,45 +61,100 @@ function readBody(req, limit, cb) {
   req.on('end', () => cb(body));
 }
 
-// ---------- suggestions (Linux) ----------
-const SUGGEST = [
+// ---------- suggestions ----------
+// [command, description, optional chip label]. Entries with a label also appear as quick buttons.
+// Descriptions include Windows-style names, so typing "ipconfig", "ping", "nslookup" or "systeminfo"
+// finds the Linux equivalent. At startup each entry is checked, and any entry that needs a program
+// which is not installed on this server is dropped, so everything shown is expected to work.
+const SUGGEST_ALL = [
+  // --- network (works everywhere: node + curl) ---
+  ['node -e "console.log(require(\'os\').networkInterfaces())"', 'ipconfig / ifconfig equivalent: network interfaces and IP addresses', 'Network interfaces'],
+  ['curl https://ifconfig.me', 'Show this server public IP address', 'Public IP'],
+  ['curl -I https://google.com', 'Check HTTP response headers', 'HTTP headers'],
+  ['curl -o /dev/null -s -w "DNS %{time_namelookup}s  Connect %{time_connect}s  TLS %{time_appconnect}s  Total %{time_total}s  HTTP %{http_code}\\n" https://google.com', 'ping equivalent: connection and response time to a website', 'Ping (timing)'],
+  ['node -e "require(\'dns\').lookup(\'google.com\',{all:true},(e,a)=>console.log(e||a))"', 'nslookup equivalent: resolve a domain name to IP addresses', 'DNS lookup'],
+  ['node -e "require(\'dns\').resolveMx(\'gmail.com\',(e,a)=>console.log(e||a))"', 'nslookup -type=MX equivalent: mail servers of a domain'],
+  ['node -e "const s=require(\'net\').connect(443,\'google.com\');s.setTimeout(5000);s.on(\'connect\',()=>{console.log(\'port open\');process.exit()});s.on(\'error\',e=>{console.log(e.message);process.exit(1)});s.on(\'timeout\',()=>{console.log(\'timeout\');process.exit(1)})"', 'telnet / Test-NetConnection equivalent: is a TCP port open?', 'Port check'],
+  ['curl -vI https://example.com 2>&1 | grep -i "expire date"', 'Check when an HTTPS certificate expires', 'Cert expiry'],
+  ['cat /proc/net/dev', 'Traffic per network interface (ifconfig / netstat -e equivalent)'],
+  ['cat /etc/resolv.conf', 'DNS servers used by this machine'],
+  ['cat /etc/hosts', 'Hosts file'],
+  // --- curl ---
+  ['curl -i https://example.com', 'Response headers plus body'],
+  ['curl -v https://example.com', 'Verbose: TLS handshake, request and response'],
+  ['curl -L http://google.com', 'Follow redirects'],
+  ['curl -k https://example.com', 'Ignore TLS certificate errors'],
+  ['curl -m 10 https://example.com', 'Give up after 10 seconds'],
+  ['curl -s https://httpbin.org/headers', 'Show the headers your request sends'],
+  ['curl -s https://httpbin.org/ip', 'Show your public IP as JSON'],
+  ['curl -A "Mozilla/5.0" https://httpbin.org/user-agent', 'Set a custom User-Agent'],
+  ['curl -H "Accept: application/json" https://httpbin.org/get', 'Send a custom header'],
+  ['curl -d "a=1&b=2" https://httpbin.org/post', 'POST form data'],
+  ['curl --json \'{"a":1}\' https://httpbin.org/post', 'POST JSON data'],
+  ['curl -X DELETE https://httpbin.org/delete', 'Send a DELETE request'],
+  ['curl -u user:pass https://httpbin.org/basic-auth/user/pass', 'Test Basic authentication'],
+  ['curl --version', 'curl version and supported features'],
+  // --- system ---
+  ['node -e "const o=require(\'os\');console.log(o.type(),o.release(),o.arch(),o.cpus().length+\' CPU\',Math.round(o.totalmem()/1048576)+\' MB RAM\',Math.round(o.uptime()/3600)+\' h up\')"', 'systeminfo equivalent: OS, CPU, RAM and uptime', 'System info'],
+  ['cat /etc/os-release', 'Linux distribution and version (ver equivalent)', 'OS version'],
+  ['cat /proc/meminfo | head -5', 'Memory usage (free equivalent)', 'Memory'],
+  ['df -h', 'Disk usage', 'Disk space'],
+  ['ls -la', 'List all files with details (dir equivalent)', 'List files'],
+  ['whoami', 'Show current user', 'Who am I'],
+  ['uname -a', 'Kernel and system information'],
   ['pwd', 'Show current directory'],
-  ['ls -la', 'List all files with details'],
-  ['tree -L 2', 'Directory tree, 2 levels (if installed)'],
-  ['du -sh *', 'Size of each item here'],
-  ['whoami', 'Show current user'],
   ['id', 'Show user and group IDs'],
-  ['uname -a', 'Kernel and system info'],
-  ['cat /etc/os-release', 'Linux distribution info'],
   ['hostname', 'Display server name'],
+  ['date', 'Server date and time'],
   ['uptime', 'How long the server has been up'],
-  ['df -h', 'Disk usage'],
-  ['free -m', 'Memory usage in MB'],
-  ['ps aux', 'List running processes'],
-  ['top -bn1 | head -20', 'Top processes snapshot'],
+  ['cat /proc/loadavg', 'CPU load average'],
   ['nproc', 'Number of CPU cores'],
-  ['ip addr', 'Network interfaces and IPs (if installed)'],
-  ['ss -tulpn', 'Listening ports (if installed)'],
-  ['cat /etc/resolv.conf', 'DNS resolver configuration'],
-  ['curl -I https://google.com', 'Check HTTP response headers'],
-  ['curl https://ifconfig.me', 'Show server public IP'],
-  ['curl -s https://example.com', 'Fetch a web page'],
-  ['nslookup google.com', 'DNS lookup (if installed)'],
-  ['dig google.com', 'DNS lookup (if installed)'],
-  ['ping -c 4 8.8.8.8', 'Test connectivity (may be blocked on Render)'],
-  ['traceroute google.com', 'Trace network route (if installed)'],
-  ['wget -qO- https://example.com', 'Download a page to the screen'],
+  ['du -sh *', 'Size of each item in this folder'],
+  ['env | sort', 'Environment variables (tasklist / set equivalent)'],
+  ['echo $PATH', 'Program search path'],
+  ['which curl', 'Find where a program is installed (where equivalent)'],
   ['node -v', 'Node.js version'],
   ['npm -v', 'npm version'],
-  ['python3 --version', 'Python version (if installed)'],
   ['git --version', 'Git version'],
-  ['env | sort', 'Environment variables'],
-  ['which curl', 'Find an executable'],
-  ['date', 'Server date and time'],
-  ['cal', 'Show calendar (if installed)'],
-  ['clear', 'Clear terminal'],
+  ['python3 --version', 'Python version'],
+  // --- only shown if installed on this server ---
+  ['free -m', 'Memory usage in MB'],
+  ['ps aux', 'List running processes (tasklist equivalent)'],
+  ['top -bn1 | head -20', 'Top processes snapshot'],
+  ['ip addr', 'Network interfaces and IPs (ipconfig equivalent)'],
+  ['ifconfig', 'Network interfaces and IPs (ipconfig equivalent)'],
+  ['ss -tulpn', 'Listening ports (netstat equivalent)'],
+  ['netstat -tulpn', 'Listening ports'],
+  ['ping -c 4 8.8.8.8', 'Test connectivity (4 packets)'],
+  ['ping -c 4 google.com', 'Ping a domain'],
+  ['traceroute google.com', 'Trace network route (tracert equivalent)'],
+  ['nslookup google.com', 'DNS lookup'],
+  ['dig google.com', 'Full DNS query'],
+  ['dig google.com +short', 'Short DNS answer'],
+  ['host google.com', 'Simple DNS lookup'],
+  ['wget -qO- https://example.com', 'Download a page to the screen'],
+  ['tree -L 2', 'Directory tree, 2 levels (tree equivalent)'],
+  ['cal', 'Show calendar'],
+  // --- shortcuts ---
+  ['clear', 'Clear terminal (cls equivalent)'],
   ['help', 'Bash built-in commands']
 ];
+
+const haveCache = new Map();
+function haveProgram(w) {
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) return true;
+  if (!haveCache.has(w)) {
+    const r = spawnSync(SHELL === true ? '/bin/sh' : SHELL, ['-c', 'command -v -- "$1" >/dev/null 2>&1', 'sh', w], { stdio: 'ignore', timeout: 3000 });
+    haveCache.set(w, r.status === 0);
+  }
+  return haveCache.get(w);
+}
+function suggestionWorks(cmd) {
+  const flat = cmd.replace(/"[^"]*"|'[^']*'/g, '""');   // ignore text inside quotes
+  return flat.split(/\|\||&&|\||;/).every(seg => { const w = seg.trim().split(/\s+/)[0]; return !w || haveProgram(w); });
+}
+const SUGGEST = SUGGEST_ALL.filter(x => suggestionWorks(x[0]));
+console.log('Suggestions available on this server: ' + SUGGEST.length + ' of ' + SUGGEST_ALL.length);
 
 // ---------- pages ----------
 const LOGIN = `<!DOCTYPE html>
@@ -240,9 +295,12 @@ const PAGE = `<!DOCTYPE html>
 :focus-visible{outline:2px solid var(--prompt);outline-offset:2px}
 #sug{margin:4px 0 0;border:1px solid #243041;background:var(--bar);max-width:680px}
 .s{display:flex;gap:18px;padding:4px 10px;cursor:pointer;align-items:baseline}
-.s b{color:var(--prompt);font-weight:400;flex:none}
+.s b{color:var(--prompt);font-weight:400;flex:0 1 auto;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s span{color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s.on,.s:hover{background:#2b3b52}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 12px}
+.chip{font:inherit;font-size:12px;color:var(--prompt);background:var(--bar);border:1px solid #243041;border-radius:999px;padding:3px 10px;cursor:pointer}
+.chip:hover{border-color:var(--prompt);background:#2b3b52}
 </style></head><body>
 <!-- Cyber Radiant Navigation Buttons -->
 <style>
@@ -347,6 +405,7 @@ const PAGE = `<!DOCTYPE html>
 
 <div class="bar"><span>Web Terminal: commands run on the server. Ctrl+C cancels, Ctrl+L clears.</span><a id="lo" role="button" tabindex="0">Log out</a></div>
 <div id="term" onclick="if(!getSelection().toString())inp.focus()">
+<div id="chips" class="chips" aria-label="Quick commands"></div>
 <div id="out"></div>
 <div class="row"><span class="p" id="ps"></span><input id="inp" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command input" autofocus></div>
 <div id="sug" role="listbox" hidden></div>
@@ -423,7 +482,12 @@ inp.addEventListener('keydown',function(e){
 document.addEventListener('keydown',function(e){
   if(e.ctrlKey&&e.key.toLowerCase()==='c'&&ctl&&!getSelection().toString()){e.preventDefault();ctl.abort()}
 });
-setPrompt(); add('Connected. Try:  ls -la   curl -I https://example.com   uname -a   df -h','dim');
+var chips=document.getElementById('chips');
+SUG.filter(function(x){return x[2]}).slice(0,14).forEach(function(x){
+  var b=document.createElement('button'); b.type='button'; b.className='chip'; b.textContent=x[2]; b.title=x[1]+' : '+x[0];
+  b.onclick=function(){inp.value=x[0];sugHide();inp.focus()};
+  chips.appendChild(b)});
+setPrompt(); add('Connected. Click a quick command above to fill it in, or start typing (try: ping, ipconfig, dns, curl) to see suggestions.','dim');
 </script></body></html>`;
 
 function killTree(child) {
