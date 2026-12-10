@@ -48,9 +48,9 @@ function send(res, code, type, body, extra) {
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    ...(FRAME_ANCESTORS.length ? {} : { 'x-frame-options': 'DENY' }),
+    ...(FRAME_ANCESTORS.length ? {} : { 'x-frame-options': 'SAMEORIGIN' }),
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors " + (FRAME_ANCESTORS.length ? FRAME_ANCESTORS.join(' ') : "'none'") + "; base-uri 'none'"
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'self' " + FRAME_ANCESTORS.join(' ') + "; base-uri 'none'"
   }, extra || {}));
   res.end(body);
 }
@@ -238,6 +238,17 @@ const server = http.createServer((req, res) => {
 
   // Health check for Render (no auth, reveals nothing).
   if (req.method === 'GET' && url === '/healthz') return send(res, 200, 'text/plain', 'ok');
+
+  // Same-origin page that embeds the terminal: https://YOUR-SERVICE.onrender.com/portal
+  // Needs webterminal.html next to this file. No FRAME_ANCESTORS setting required.
+  if (req.method === 'GET' && (url === '/portal' || url === '/portal/')) {
+    let html;
+    try { html = fs.readFileSync(path.join(__dirname, 'webterminal.html')); }
+    catch { return send(res, 404, 'text/plain', 'webterminal.html not found next to terminal.js'); }
+    return send(res, 200, 'text/html; charset=utf-8', html, {
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    });
+  }
 
   if (ALLOWED_HOSTS.length) {
     const h = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
