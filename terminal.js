@@ -1,21 +1,33 @@
-// Web Terminal for Render.com: one file, no npm packages. Linux shell, no password required.
+// Web Terminal for Render.com: one file, no npm packages. Linux shell, password protected.
+// Required env var:  TERMINAL_PASSWORD  (min 8 chars; use a long random one)
 // Optional env vars: PORT (Render sets it), CMD_TIMEOUT_SEC (default 300, 0 = no limit),
 //                    ALLOWED_HOSTS (comma list, e.g. "term.example.com,web-terminal.onrender.com")
-// WARNING: anyone with the URL gets a shell on this server. Do not expose this publicly without protection.
+// WARNING: anyone with the password gets a shell on this server. Keep the password secret.
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
 const crypto = require('crypto'), { spawn } = require('child_process');
 
 const PORT = +process.env.PORT || 10000, HOST = '0.0.0.0';
+const PASSWORD = process.env.TERMINAL_PASSWORD || '';
 const TIMEOUT = process.env.CMD_TIMEOUT_SEC === undefined ? 300 : +process.env.CMD_TIMEOUT_SEC;
 const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const SESSION_MS = 12 * 3600 * 1000;
 const START_CWD = process.cwd();
 const SHELL = fs.existsSync('/bin/bash') ? '/bin/bash' : true;
 
-// ---------- sessions ----------
+if (PASSWORD.length < 8) {
+  console.error('Refusing to start: set the TERMINAL_PASSWORD environment variable (at least 8 characters).');
+  process.exit(1);
+}
+
+// ---------- auth ----------
+const sha = s => crypto.createHash('sha256').update(s).digest();
+const passwordOk = p => crypto.timingSafeEqual(sha(String(p)), sha(PASSWORD));
 const sessions = new Map();          // id -> { csrf, cwd, exp }
+const fails = new Map();             // ip -> { n, until }
+let globalFails = [], globalLock = 0;
 setInterval(() => { const t = Date.now(); for (const [k, v] of sessions) if (v.exp < t) sessions.delete(k); }, 600000).unref();
 
+const clientIp = req => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 const isHttps = req => req.headers['x-forwarded-proto'] === 'https';
 
 function getSession(req) {
@@ -24,14 +36,6 @@ function getSession(req) {
   if (!s) return null;
   if (s.exp < Date.now()) { sessions.delete(m[1]); return null; }
   s.id = m[1];
-  return s;
-}
-
-function newSession() {
-  const id = crypto.randomBytes(24).toString('hex');
-  const s = { csrf: crypto.randomBytes(16).toString('hex'), cwd: START_CWD, exp: Date.now() + SESSION_MS };
-  sessions.set(id, s);
-  s.id = id;
   return s;
 }
 
@@ -93,7 +97,28 @@ const SUGGEST = [
   ['help', 'Bash built-in commands']
 ];
 
-// ---------- page ----------
+// ---------- pages ----------
+const LOGIN = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Terminal - Login</title>
+<style>
+:root{--bg:#10151c;--bar:#18202b;--fg:#d7dee8;--dim:#7d8a9c;--prompt:#5cc8e8;--err:#ff7b72}
+*{box-sizing:border-box}html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-monospace,"Cascadia Code",Consolas,Menlo,monospace}
+body{display:flex;align-items:center;justify-content:center;padding:16px}
+form{width:100%;max-width:360px;background:var(--bar);border:1px solid #243041;padding:24px}
+h1{margin:0 0 4px;font-size:18px;font-weight:600}p{margin:0 0 16px;color:var(--dim);font-size:13px}
+input{width:100%;padding:10px;background:var(--bg);border:1px solid #243041;color:var(--fg);font:inherit}
+button{width:100%;margin-top:12px;padding:10px;background:var(--prompt);color:#06222b;border:0;font:inherit;font-weight:600;cursor:pointer}
+.e{margin-top:12px;color:var(--err);font-size:13px}
+:focus-visible{outline:2px solid var(--prompt);outline-offset:2px}
+</style></head><body>
+<form method="post" action="/login">
+<h1>Web Terminal</h1><p>Enter the password to continue.</p>
+<input type="password" name="password" autocomplete="current-password" aria-label="Password" autofocus required>
+<button type="submit">Log in</button>
+__ERR__
+</form></body></html>`;
+
 const PAGE = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Web Terminal</title>
@@ -102,6 +127,7 @@ const PAGE = `<!DOCTYPE html>
 *{box-sizing:border-box}html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 ui-monospace,"Cascadia Code",Consolas,Menlo,monospace}
 .bar{height:34px;display:flex;align-items:center;gap:12px;padding:0 14px;background:var(--bar);color:var(--dim);font-size:13px;border-bottom:1px solid #243041}
 .bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar a{color:var(--prompt);cursor:pointer;text-decoration:underline;flex:none}
 #term{height:calc(100% - 34px);overflow-y:auto;padding:12px 16px 40px;cursor:text}
 .l{white-space:pre-wrap;word-break:break-word;min-height:1.5em}.dim{color:var(--dim)}.err{color:var(--err)}.pr{color:var(--prompt)}
 .row{display:flex;gap:8px}.row .p{color:var(--prompt);white-space:pre;flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}
@@ -113,7 +139,7 @@ const PAGE = `<!DOCTYPE html>
 .s span{color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .s.on,.s:hover{background:#2b3b52}
 </style></head><body>
-<div class="bar"><span>Web Terminal: commands run on the server. Ctrl+C cancels, Ctrl+L clears.</span></div>
+<div class="bar"><span>Web Terminal: commands run on the server. Ctrl+C cancels, Ctrl+L clears.</span><a id="lo" role="button" tabindex="0">Log out</a></div>
 <div id="term" onclick="if(!getSelection().toString())inp.focus()">
 <div id="out"></div>
 <div class="row"><span class="p" id="ps"></span><input id="inp" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command input" autofocus></div>
@@ -157,19 +183,22 @@ async function run(line){
   var el=add(''), buf='';
   try{
     var r=await fetch('/run',{method:'POST',headers:{'x-token':TOKEN,'content-type':'application/json'},body:JSON.stringify({cmd:line}),signal:ctl.signal});
-    if(r.status===401||r.status===403){location.reload();return}
+    if(r.status===401||r.status===403){el.className='l err';el.textContent='Session expired. Reload the page and log in again.';return}
     if(!r.ok){el.className='l err';el.textContent='Request refused ('+r.status+').';return}
     cwd=decodeURIComponent(r.headers.get('x-cwd')||cwd);
     var rd=r.body.getReader(), dec=new TextDecoder(), timer=null;
     function paint(){timer=null;el.textContent=clean(buf);term.scrollTop=term.scrollHeight}
     for(;;){var x=await rd.read(); if(x.done)break;
       buf+=dec.decode(x.value,{stream:true});
-      if(!timer)timer=setTimeout(paint,100)}
-    buf+=dec.decode(); clearTimeout(timer); paint();
+      if(!timer)timer=setTimeout(paint,100)}   // throttled redraw, no size cap
+    buf+=dec.decode(); clearTimeout(timer); paint(); // final full render
   }catch(e){
     if(e.name==='AbortError')add('^C','dim'); else{el.className='l err';el.textContent='Cannot reach the server. It may be restarting or asleep; wait a moment and reload.'}
   }finally{ctl=null;inp.disabled=false;setPrompt();inp.focus();term.scrollTop=term.scrollHeight}
 }
+function logout(){fetch('/logout',{method:'POST',headers:{'x-token':TOKEN}}).finally(function(){location.reload()})}
+document.getElementById('lo').addEventListener('click',logout);
+document.getElementById('lo').addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();logout()}});
 inp.addEventListener('input',sugUpdate);
 inp.addEventListener('blur',function(){setTimeout(sugHide,120)});
 inp.addEventListener('keydown',function(e){
@@ -195,6 +224,10 @@ function killTree(child) {
   try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} }
 }
 
+function loginPage(res, code, msg) {
+  send(res, code, 'text/html; charset=utf-8', LOGIN.replace('__ERR__', () => msg ? '<div class="e">' + msg + '</div>' : ''));
+}
+
 // ---------- server ----------
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
@@ -208,20 +241,43 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url === '/') {
-    let s = getSession(req);
-    const isNew = !s;
-    if (!s) s = newSession();
-    const headers = isNew ? {
-      'set-cookie': 'wt_session=' + s.id + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + SESSION_MS / 1000 + (isHttps(req) ? '; Secure' : '')
-    } : {};
+    const s = getSession(req);
+    if (!s) return loginPage(res, 200, '');
     return send(res, 200, 'text/html; charset=utf-8',
-      PAGE.replace('__TOKEN__', () => s.csrf).replace('__CWD__', () => JSON.stringify(s.cwd)).replace('__SUGGEST__', () => JSON.stringify(SUGGEST)),
-      headers);
+      PAGE.replace('__TOKEN__', () => s.csrf).replace('__CWD__', () => JSON.stringify(s.cwd)).replace('__SUGGEST__', () => JSON.stringify(SUGGEST)));
+  }
+
+  if (req.method === 'POST' && url === '/login') {
+    return readBody(req, 4096, body => {
+      const now = Date.now(), ip = clientIp(req), f = fails.get(ip) || { n: 0, until: 0 };
+      if (f.until > now || globalLock > now) return loginPage(res, 429, 'Too many attempts. Try again later.');
+      const pw = new URLSearchParams(body).get('password') || '';
+      if (passwordOk(pw)) {
+        fails.delete(ip);
+        const id = crypto.randomBytes(24).toString('hex');
+        sessions.set(id, { csrf: crypto.randomBytes(16).toString('hex'), cwd: START_CWD, exp: now + SESSION_MS });
+        return send(res, 302, 'text/plain', '', {
+          location: '/',
+          'set-cookie': 'wt_session=' + id + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + SESSION_MS / 1000 + (isHttps(req) ? '; Secure' : '')
+        });
+      }
+      if (++f.n >= 5) { f.until = now + 15 * 60000; f.n = 0; }
+      fails.set(ip, f);
+      globalFails = globalFails.filter(t => t > now - 600000); globalFails.push(now);
+      if (globalFails.length > 50) globalLock = now + 5 * 60000;
+      setTimeout(() => loginPage(res, 401, 'Wrong password.'), 1000);
+    });
+  }
+
+  if (req.method === 'POST' && url === '/logout') {
+    const s = getSession(req);
+    if (s && req.headers['x-token'] === s.csrf) sessions.delete(s.id);
+    return send(res, 200, 'text/plain', 'bye', { 'set-cookie': 'wt_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
   }
 
   if (req.method === 'POST' && url === '/run') {
-    let s = getSession(req);
-    if (!s) return send(res, 401, 'text/plain', 'session required');
+    const s = getSession(req);
+    if (!s) return send(res, 401, 'text/plain', 'login required');
     if (req.headers['x-token'] !== s.csrf) return send(res, 403, 'text/plain', 'bad token');
     return readBody(req, 100000, body => {
       let cmd = '';
@@ -250,6 +306,7 @@ const server = http.createServer((req, res) => {
 
       res.writeHead(200, { ...head, 'x-cwd': encodeURIComponent(s.cwd) });
       const env = { ...process.env, TERM: 'dumb' };
+      delete env.TERMINAL_PASSWORD;   // never expose the login password to commands
       const child = spawn(cmd, { shell: SHELL, cwd: s.cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let timedOut = false;
       const timer = TIMEOUT > 0 ? setTimeout(() => { timedOut = true; killTree(child); }, TIMEOUT * 1000) : null;
@@ -271,5 +328,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log('Web Terminal listening on ' + HOST + ':' + PORT + ' (no password).');
+  console.log('Web Terminal listening on ' + HOST + ':' + PORT + ' (password protected).');
 });
