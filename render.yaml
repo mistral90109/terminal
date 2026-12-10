@@ -9,7 +9,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 20
-      - key: TERMINAL_PASSWORD   # Render generates a random value; read it in Dashboard > Environment
-        generateValue: true
       - key: CMD_TIMEOUT_SEC     # kill any command that runs longer than this (0 = no limit)
         value: 300
+      # Optional: restrict which Host headers are accepted
+      # - key: ALLOWED_HOSTS
+      #   value: web-terminal.onrender.com
