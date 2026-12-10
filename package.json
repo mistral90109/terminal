@@ -2,7 +2,7 @@
   "name": "web-terminal",
   "version": "1.0.0",
   "private": true,
-  "description": "Web terminal for Render.com (no dependencies, no password)",
+  "description": "Password-protected web terminal for Render.com (no dependencies)",
   "main": "terminal.js",
   "scripts": {
     "start": "node terminal.js"
