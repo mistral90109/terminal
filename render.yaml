@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: web-terminal
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node terminal.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: TERMINAL_PASSWORD   # Render generates a random value; read it in Dashboard > Environment
+        generateValue: true
+      - key: CMD_TIMEOUT_SEC     # kill any command that runs longer than this (0 = no limit)
+        value: 300
